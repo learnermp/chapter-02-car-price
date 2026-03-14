@@ -1,0 +1,759 @@
+Create a complete MLOps project for car price prediction by restructuring a Jupyter notebook into a modular pipeline with data validation, model training, evaluation, and a web app. Follow these steps to set up the project structure, implement the scripts, and ensure everything works end-to-end.
+
+### 1. Project Setup and Dependencies
+Create a new directory for the project and set up the environment:
+
+```bash
+mkdir car-price-mlops
+cd car-price-mlops
+python -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
+pip install --upgrade pip
+```
+
+Create requirements.txt with these dependencies (use exact versions for reproducibility):
+
+```
+pandas==2.2.2
+numpy==1.26.4
+scikit-learn==1.5.0
+joblib==1.4.2
+streamlit==1.35.0
+evidently==0.7.20
+pytest==8.3.2
+```
+
+Install dependencies:
+
+```bash
+pip install -r requirements.txt
+```
+
+### 2. Project Structure
+Create the following directory structure:
+
+```
+car-price-mlops/
+├── src/
+│   └── car_price/
+│       ├── __init__.py
+│       ├── config.py
+│       ├── data.py
+│       ├── features.py
+│       └── model.py
+├── scripts/
+│   ├── preprocess.py
+│   ├── validate_data.py
+│   ├── features.py
+│   ├── train.py
+│   ├── evaluate.py
+│   └── predict.py
+├── artifacts/
+├── data.csv
+├── main.py
+├── streamlit_app.py
+├── requirements.txt
+├── README.md
+└── LICENSE
+```
+
+### 3. Core Package Implementation
+Create the core package files:
+
+**__init__.py**:
+```python
+"""Car price prediction package."""
+```
+
+**config.py**:
+```python
+"""Configuration for the car price prediction project."""
+
+from pathlib import Path
+
+# Data configuration
+TARGET_COL = "msrp"
+LOG_TARGET = True
+TEST_SIZE = 0.2
+VAL_SIZE = 0.2
+RANDOM_STATE = 42
+
+# Model configuration
+MODEL_PARAMS = {
+    "alpha": 0.01,  # L2 regularization
+    "random_state": RANDOM_STATE,
+}
+
+# Feature engineering
+NUMERIC_FEATURES = [
+    "year", "engine_hp", "engine_cylinders", "number_of_doors",
+    "highway_mpg", "city_mpg", "popularity"
+]
+CATEGORICAL_FEATURES = [
+    "make", "model", "engine_fuel_type", "transmission_type",
+    "driven_wheels", "market_category", "vehicle_size", "vehicle_style"
+]
+```
+
+**data.py**:
+```python
+"""Data loading and preprocessing utilities."""
+
+import pandas as pd
+from pathlib import Path
+from .config import TARGET_COL, LOG_TARGET, TEST_SIZE, VAL_SIZE, RANDOM_STATE
+
+def load_data(data_path: Path) -> pd.DataFrame:
+    """Load raw data from CSV."""
+    return pd.read_csv(data_path)
+
+def preprocess_data(df: pd.DataFrame) -> pd.DataFrame:
+    """Clean and preprocess the data."""
+    # Drop rows with missing target
+    df = df.dropna(subset=[TARGET_COL])
+    
+    # Fill missing values
+    df = df.copy()
+    df["engine_hp"] = df["engine_hp"].fillna(df["engine_hp"].median())
+    df["engine_cylinders"] = df["engine_cylinders"].fillna(df["engine_cylinders"].median())
+    df["number_of_doors"] = df["number_of_doors"].fillna(4)
+    
+    # Convert target to log scale if specified
+    if LOG_TARGET:
+        df[TARGET_COL] = df[TARGET_COL].apply(lambda x: x if x > 0 else 1).apply(lambda x: __import__('numpy').log1p(x))
+    
+    return df
+
+def split_data(df: pd.DataFrame):
+    """Split data into train, validation, and test sets."""
+    from sklearn.model_selection import train_test_split
+    
+    # First split: train + val vs test
+    df_train_val, df_test = train_test_split(
+        df, test_size=TEST_SIZE, random_state=RANDOM_STATE
+    )
+    
+    # Second split: train vs val
+    val_size_adjusted = VAL_SIZE / (1 - TEST_SIZE)
+    df_train, df_val = train_test_split(
+        df_train_val, test_size=val_size_adjusted, random_state=RANDOM_STATE
+    )
+    
+    return df_train, df_val, df_test
+```
+
+**features.py**:
+```python
+"""Feature engineering utilities."""
+
+import pandas as pd
+import numpy as np
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.compose import ColumnTransformer
+from .config import NUMERIC_FEATURES, CATEGORICAL_FEATURES
+
+def create_preprocessor():
+    """Create sklearn preprocessor for features."""
+    numeric_transformer = StandardScaler()
+    categorical_transformer = OneHotEncoder(handle_unknown='ignore', sparse_output=False)
+    
+    preprocessor = ColumnTransformer(
+        transformers=[
+            ('num', numeric_transformer, NUMERIC_FEATURES),
+            ('cat', categorical_transformer, CATEGORICAL_FEATURES),
+        ]
+    )
+    return preprocessor
+
+def engineer_features(df: pd.DataFrame, preprocessor=None, fit=False):
+    """Engineer features from dataframe."""
+    if preprocessor is None:
+        preprocessor = create_preprocessor()
+    
+    if fit:
+        X = preprocessor.fit_transform(df)
+    else:
+        X = preprocessor.transform(df)
+    
+    return X, preprocessor
+```
+
+**model.py**:
+```python
+"""Model training and prediction utilities."""
+
+import numpy as np
+from sklearn.linear_model import Ridge
+from sklearn.metrics import mean_squared_error
+from .config import MODEL_PARAMS, LOG_TARGET
+
+def train_model(X_train: np.ndarray, y_train: np.ndarray):
+    """Train the model."""
+    model = Ridge(**MODEL_PARAMS)
+    model.fit(X_train, y_train)
+    return model
+
+def predict(model, X: np.ndarray) -> np.ndarray:
+    """Make predictions."""
+    y_pred = model.predict(X)
+    if LOG_TARGET:
+        y_pred = np.expm1(y_pred)  # Convert back from log scale
+    return y_pred
+
+def evaluate_model(model, X: np.ndarray, y_true: np.ndarray) -> float:
+    """Evaluate model performance."""
+    y_pred = model.predict(X)
+    rmse = np.sqrt(mean_squared_error(y_true, y_pred))
+    return rmse
+```
+
+### 4. Pipeline Scripts
+Create the individual pipeline scripts:
+
+**preprocess.py**:
+```python
+"""Preprocess raw data and save artifacts."""
+
+import argparse
+import sys
+from pathlib import Path
+import pandas as pd
+
+# Add src to path
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+
+from car_price.data import load_data, preprocess_data, split_data
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", required=True, help="Path to raw data CSV")
+    parser.add_argument("--artifacts", required=True, help="Path to artifacts directory")
+    args = parser.parse_args()
+    
+    artifacts_dir = Path(args.artifacts)
+    artifacts_dir.mkdir(exist_ok=True)
+    
+    # Load and preprocess
+    df = load_data(Path(args.data))
+    df = preprocess_data(df)
+    
+    # Split data
+    df_train, df_val, df_test = split_data(df)
+    
+    # Save as CSV
+    df_train.to_csv(artifacts_dir / "df_train.csv", index=False)
+    df_val.to_csv(artifacts_dir / "df_val.csv", index=False)
+    df_test.to_csv(artifacts_dir / "df_test.csv", index=False)
+    
+    print(f"Preprocessed data saved to {artifacts_dir}")
+
+if __name__ == "__main__":
+    main()
+```
+
+**validate_data.py**:
+```python
+"""Data validation using Evidently."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pandas as pd
+from evidently.core.datasets import ColumnMapping
+from evidently import Report
+from evidently.presets import DataDriftPreset, DatasetStats
+
+# Allow running this script from the repo root without installing the package.
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+
+def main():
+    artifacts_dir = Path("artifacts")
+    
+    # Load data
+    df_train = pd.read_csv(artifacts_dir / "df_train.csv")
+    df_val = pd.read_csv(artifacts_dir / "df_val.csv")
+    
+    # Define column mapping
+    column_mapping = ColumnMapping()
+    column_mapping.numerical_features = [
+        "year", "engine_hp", "engine_cylinders", "number_of_doors",
+        "highway_mpg", "city_mpg", "popularity", "msrp"
+    ]
+    column_mapping.categorical_features = [
+        "make", "model", "engine_fuel_type", "transmission_type", "driven_wheels",
+        "market_category", "vehicle_size", "vehicle_style"
+    ]
+    
+    # Data Quality Report for train
+    data_quality_report = Report(metrics=[DatasetStats()])
+    snapshot_quality = data_quality_report.run(current_data=df_train)
+    snapshot_quality.save_html("artifacts/data_quality_train.html")
+    print("Data quality report for train saved to artifacts/data_quality_train.html")
+    
+    # Data Drift Report between train and val
+    data_drift_report = Report(metrics=[DataDriftPreset()])
+    snapshot_drift = data_drift_report.run(reference_data=df_train, current_data=df_val)
+    snapshot_drift.save_html("artifacts/data_drift_train_val.html")
+    print("Data drift report (train vs val) saved to artifacts/data_drift_train_val.html")
+
+if __name__ == "__main__":
+    main()
+```
+
+**features.py**:
+```python
+"""Feature engineering script."""
+
+import argparse
+import pickle
+import sys
+from pathlib import Path
+import pandas as pd
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+
+from car_price.features import engineer_features
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--artifacts", required=True, help="Path to artifacts directory")
+    args = parser.parse_args()
+    
+    artifacts_dir = Path(args.artifacts)
+    
+    # Load data
+    df_train = pd.read_csv(artifacts_dir / "df_train.csv")
+    df_val = pd.read_csv(artifacts_dir / "df_val.csv")
+    df_test = pd.read_csv(artifacts_dir / "df_test.csv")
+    
+    # Engineer features
+    X_train, preprocessor = engineer_features(df_train, fit=True)
+    X_val, _ = engineer_features(df_val, preprocessor=preprocessor)
+    X_test, _ = engineer_features(df_test, preprocessor=preprocessor)
+    
+    # Extract targets
+    y_train = df_train["msrp"].values
+    y_val = df_val["msrp"].values
+    y_test = df_test["msrp"].values
+    
+    # Save features and targets
+    np.save(artifacts_dir / "X_train.npy", X_train)
+    np.save(artifacts_dir / "X_val.npy", X_val)
+    np.save(artifacts_dir / "X_test.npy", X_test)
+    np.save(artifacts_dir / "y_train.npy", y_train)
+    np.save(artifacts_dir / "y_val.npy", y_val)
+    np.save(artifacts_dir / "y_test.npy", y_test)
+    
+    # Save preprocessor
+    with open(artifacts_dir / "preprocessor.pkl", "wb") as f:
+        pickle.dump(preprocessor, f)
+    
+    print(f"Features saved to {artifacts_dir}")
+
+if __name__ == "__main__":
+    main()
+```
+
+**train.py**:
+```python
+"""Train the model."""
+
+import argparse
+import pickle
+import sys
+from pathlib import Path
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+
+from car_price.model import train_model
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--artifacts", required=True, help="Path to artifacts directory")
+    parser.add_argument("--model-path", required=True, help="Path to save trained model")
+    args = parser.parse_args()
+    
+    artifacts_dir = Path(args.artifacts)
+    
+    # Load features and targets
+    X_train = np.load(artifacts_dir / "X_train.npy")
+    y_train = np.load(artifacts_dir / "y_train.npy")
+    
+    # Train model
+    model = train_model(X_train, y_train)
+    
+    # Save model
+    with open(args.model_path, "wb") as f:
+        pickle.dump(model, f)
+    
+    print(f"Model trained and saved to {args.model_path}")
+
+if __name__ == "__main__":
+    main()
+```
+
+**evaluate.py**:
+```python
+"""Evaluate the model."""
+
+import argparse
+import pickle
+import sys
+from pathlib import Path
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+
+from car_price.model import evaluate_model
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--artifacts", required=True, help="Path to artifacts directory")
+    parser.add_argument("--model-path", required=True, help="Path to trained model")
+    parser.add_argument("--metrics-path", required=True, help="Path to save metrics")
+    args = parser.parse_args()
+    
+    artifacts_dir = Path(args.artifacts)
+    
+    # Load model
+    with open(args.model_path, "rb") as f:
+        model = pickle.load(f)
+    
+    # Load data
+    X_val = np.load(artifacts_dir / "X_val.npy")
+    y_val = np.load(artifacts_dir / "y_val.npy")
+    X_test = np.load(artifacts_dir / "X_test.npy")
+    y_test = np.load(artifacts_dir / "y_test.npy")
+    
+    # Evaluate
+    rmse_val = evaluate_model(model, X_val, y_val)
+    rmse_test = evaluate_model(model, X_test, y_test)
+    
+    metrics = {
+        "rmse_val": round(rmse_val, 4),
+        "rmse_test": round(rmse_test, 4)
+    }
+    
+    # Save metrics
+    with open(args.metrics_path, "wb") as f:
+        pickle.dump(metrics, f)
+    
+    print("Evaluation completed")
+    print("Metrics:")
+    for k, v in metrics.items():
+        print(f"  {k}: {v}")
+
+if __name__ == "__main__":
+    main()
+```
+
+**predict.py**:
+```python
+"""Make predictions on new data."""
+
+import argparse
+import pickle
+import sys
+from pathlib import Path
+import pandas as pd
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(ROOT / "src"))
+
+from car_price.data import load_data, preprocess_data
+from car_price.features import engineer_features
+from car_price.model import predict
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", required=True, help="Path to data CSV for predictions")
+    parser.add_argument("--artifacts", required=True, help="Path to artifacts directory")
+    parser.add_argument("--model-path", required=True, help="Path to trained model")
+    args = parser.parse_args()
+    
+    artifacts_dir = Path(args.artifacts)
+    
+    # Load model and preprocessor
+    with open(args.model_path, "rb") as f:
+        model = pickle.load(f)
+    with open(artifacts_dir / "preprocessor.pkl", "rb") as f:
+        preprocessor = pickle.load(f)
+    
+    # Load and preprocess data
+    df = load_data(Path(args.data))
+    df = preprocess_data(df)
+    
+    # Take first 5 rows for demo
+    df_sample = df.head(5)
+    
+    # Engineer features
+    X, _ = engineer_features(df_sample, preprocessor=preprocessor)
+    
+    # Make predictions
+    predictions = predict(model, X)
+    
+    # Create results dataframe
+    results = df_sample[["make", "model", "year"]].copy()
+    results["price_pred"] = predictions
+    
+    print(results.to_string(index=False))
+
+if __name__ == "__main__":
+    main()
+```
+
+### 5. Main Pipeline Orchestrator
+**main.py**:
+```python
+"""Main script to run the entire car price prediction pipeline."""
+
+import subprocess
+import sys
+from pathlib import Path
+
+# Define paths
+ROOT = Path(__file__).resolve().parent
+ARTIFACTS_DIR = ROOT / "artifacts"
+DATA_PATH = ROOT / "data.csv"
+MODEL_PATH = ARTIFACTS_DIR / "model.pkl"
+METRICS_PATH = ARTIFACTS_DIR / "metrics.pkl"
+
+def run_command(command: list[str], description: str):
+    """Run a command and print status."""
+    print(f"Running: {description}")
+    try:
+        result = subprocess.run(command, check=True, capture_output=True, text=True, cwd=ROOT)
+        print(f"✅ {description} completed successfully.")
+        if result.stdout:
+            print(result.stdout)
+    except subprocess.CalledProcessError as e:
+        print(f"❌ {description} failed with error:")
+        print(e.stderr)
+        sys.exit(1)
+
+def main():
+    print("🚀 Starting Car Price Prediction Pipeline")
+    
+    # Ensure artifacts directory exists
+    ARTIFACTS_DIR.mkdir(exist_ok=True)
+    
+    # Step 1: Preprocess data
+    run_command([
+        sys.executable, "scripts/preprocess.py",
+        "--data", str(DATA_PATH),
+        "--artifacts", str(ARTIFACTS_DIR)
+    ], "Data Preprocessing")
+    
+    # Step 2: Validate Data
+    run_command([
+        sys.executable, "scripts/validate_data.py"
+    ], "Data Validation")
+    
+    # Step 3: Feature Engineering
+    run_command([
+        sys.executable, "scripts/features.py",
+        "--artifacts", str(ARTIFACTS_DIR)
+    ], "Feature Engineering")
+    
+    # Step 4: Train Model
+    run_command([
+        sys.executable, "scripts/train.py",
+        "--artifacts", str(ARTIFACTS_DIR),
+        "--model-path", str(MODEL_PATH)
+    ], "Model Training")
+    
+    # Step 5: Evaluate Model
+    run_command([
+        sys.executable, "scripts/evaluate.py",
+        "--artifacts", str(ARTIFACTS_DIR),
+        "--model-path", str(MODEL_PATH),
+        "--metrics-path", str(METRICS_PATH)
+    ], "Model Evaluation")
+    
+    # Step 6: Run Predictions (demo)
+    run_command([
+        sys.executable, "scripts/predict.py",
+        "--data", str(DATA_PATH),
+        "--artifacts", str(ARTIFACTS_DIR),
+        "--model-path", str(MODEL_PATH)
+    ], "Predictions Demo")
+    
+    print("🎉 Pipeline completed successfully!")
+    print(f"📁 Artifacts saved in: {ARTIFACTS_DIR}")
+    print("🚀 To launch the web app, run: streamlit run streamlit_app.py")
+
+if __name__ == "__main__":
+    main()
+```
+
+### 6. Streamlit Web App
+**streamlit_app.py**:
+```python
+"""Streamlit web app for car price prediction."""
+
+import pickle
+import streamlit as st
+import pandas as pd
+import numpy as np
+from pathlib import Path
+
+# Load artifacts
+ARTIFACTS_DIR = Path("artifacts")
+with open(ARTIFACTS_DIR / "model.pkl", "rb") as f:
+    model = pickle.load(f)
+with open(ARTIFACTS_DIR / "preprocessor.pkl", "rb") as f:
+    preprocessor = pickle.load(f)
+
+st.title("🚗 Car Price Prediction")
+
+st.markdown("""
+Enter car details below to get a price prediction.
+""")
+
+# Input form
+with st.form("prediction_form"):
+    col1, col2 = st.columns(2)
+    
+    with col1:
+        make = st.selectbox("Make", ["Toyota", "Honda", "Ford", "Chevrolet", "BMW", "Mercedes-Benz", "Audi", "Nissan", "Volkswagen", "Hyundai", "Kia", "Subaru", "Mazda", "Lexus", "Acura", "Infiniti", "Tesla", "Volvo", "Jaguar", "Land Rover", "Porsche", "Ferrari", "Lamborghini", "Bentley", "Rolls-Royce", "Maserati", "Aston Martin", "McLaren", "Bugatti", "Other"])
+        model = st.text_input("Model", "Camry")
+        year = st.number_input("Year", min_value=1990, max_value=2024, value=2020)
+        engine_hp = st.number_input("Engine HP", min_value=50, max_value=1000, value=200)
+        engine_cylinders = st.number_input("Engine Cylinders", min_value=3, max_value=16, value=4)
+        transmission_type = st.selectbox("Transmission", ["automatic", "manual", "automated_manual", "direct_drive", "unknown"])
+        driven_wheels = st.selectbox("Driven Wheels", ["front_wheel_drive", "rear_wheel_drive", "all_wheel_drive", "four_wheel_drive"])
+        
+    with col2:
+        number_of_doors = st.number_input("Number of Doors", min_value=2, max_value=5, value=4)
+        market_category = st.selectbox("Market Category", ["Crossover", "Flex Fuel", "Luxury", "Luxury,Performance", "Hatchback", "Performance", "Hybrid", "Exotic,High-Performance", "Factory Tuner,Luxury,High-Performance", "High-Performance", "Exotic,Factory Tuner,High-Performance", "Factory Tuner,High-Performance", "Exotic,Factory Tuner,Luxury,High-Performance", "Diesel", "Exotic,Luxury,High-Performance", "Hatchback,Luxury,Hybrid", "Luxury,Hybrid", "Exotic,Luxury", "Luxury,High-Performance,Hybrid", "Factory Tuner,Luxury", "Hatchback,Factory Tuner,Performance", "Hatchback,Performance", "Factory Tuner,Performance", "Crossover,Hatchback", "Crossover,Luxury", "Crossover,Luxury,Performance", "Crossover,Performance", "Hatchback,Luxury", "Hatchback,Luxury,Performance", "Other"])
+        vehicle_size = st.selectbox("Vehicle Size", ["Compact", "Midsize", "Large"])
+        vehicle_style = st.selectbox("Vehicle Style", ["Sedan", "4dr SUV", "Coupe", "Convertible", "4dr Hatchback", "2dr SUV", "Wagon", "Regular Cab Pickup", "Extended Cab Pickup", "Crew Cab Pickup", "2dr Hatchback", "Cargo Minivan", "Cargo Van", "Passenger Minivan", "Passenger Van", "Convertible SUV"])
+        highway_mpg = st.number_input("Highway MPG", min_value=10, max_value=100, value=30)
+        city_mpg = st.number_input("City MPG", min_value=10, max_value=100, value=20)
+        popularity = st.number_input("Popularity", min_value=0, max_value=5000, value=2000)
+        engine_fuel_type = st.selectbox("Engine Fuel Type", ["regular_unleaded", "premium_unleaded", "diesel", "electric", "flex-fuel", "natural_gas"])
+    
+    submitted = st.form_submit_button("Predict Price")
+    
+    if submitted:
+        # Create input dataframe
+        input_data = pd.DataFrame({
+            "make": [make],
+            "model": [model],
+            "year": [year],
+            "engine_hp": [engine_hp],
+            "engine_cylinders": [engine_cylinders],
+            "transmission_type": [transmission_type],
+            "driven_wheels": [driven_wheels],
+            "number_of_doors": [number_of_doors],
+            "market_category": [market_category],
+            "vehicle_size": [vehicle_size],
+            "vehicle_style": [vehicle_style],
+            "highway_mpg": [highway_mpg],
+            "city_mpg": [city_mpg],
+            "popularity": [popularity],
+            "engine_fuel_type": [engine_fuel_type],
+            "msrp": [0]  # Dummy value, will be predicted
+        })
+        
+        # Preprocess (log transform target placeholder)
+        input_data["msrp"] = np.log1p(1)  # Dummy log value
+        
+        # Engineer features
+        X = preprocessor.transform(input_data)
+        
+        # Predict
+        prediction_log = model.predict(X)[0]
+        prediction = np.expm1(prediction_log)
+        
+        st.success(f"Predicted Price: ${prediction:,.2f}")
+        
+        # Show feature importance (if available)
+        if hasattr(model, 'coef_'):
+            st.subheader("Feature Importance")
+            # This would require more complex implementation to show actual feature names
+            st.write("Feature importance visualization would go here.")
+
+# Add footer
+st.markdown("---")
+st.markdown("Built with Streamlit and scikit-learn")
+```
+
+### 7. README Documentation
+**README.md**:
+```markdown
+# Car Price MLOps Project
+
+This repository contains a complete end-to-end MLOps workflow for predicting car prices using linear regression with data validation and monitoring.
+
+## Project Structure
+
+- `data.csv` - Raw dataset
+- `src/car_price/` - Core package with utilities
+- `scripts/` - Pipeline scripts
+- `artifacts/` - Generated artifacts
+- `main.py` - Pipeline orchestrator
+- `streamlit_app.py` - Web app for predictions
+- `requirements.txt` - Dependencies
+
+## Pipeline
+
+1. **Preprocess** - Clean data, split into train/val/test
+2. **Validate** - Check data quality and drift with Evidently
+3. **Features** - Engineer features and save as arrays
+4. **Train** - Train Ridge regression model
+5. **Evaluate** - Compute RMSE metrics
+6. **Predict** - Demo predictions
+
+## Usage
+
+### Run Full Pipeline
+```bash
+python main.py
+```
+
+### Run Individual Steps
+```bash
+python scripts/preprocess.py --data data.csv --artifacts artifacts
+python scripts/validate_data.py
+python scripts/features.py --artifacts artifacts
+python scripts/train.py --artifacts artifacts --model-path artifacts/model.pkl
+python scripts/evaluate.py --artifacts artifacts --model-path artifacts/model.pkl --metrics-path artifacts/metrics.pkl
+python scripts/predict.py --data data.csv --artifacts artifacts --model-path artifacts/model.pkl
+```
+
+### Launch Web App
+```bash
+streamlit run streamlit_app.py
+```
+
+## Artifacts
+
+- `.csv` - DataFrames (df_train.csv, df_val.csv, df_test.csv)
+- `.npy` - NumPy arrays (X_train.npy, y_train.npy, etc.)
+- `.pkl` - Models and metrics (model.pkl, metrics.pkl, preprocessor.pkl)
+- `.html` - Evidently reports (data_quality_train.html, data_drift_train_val.html)
+```
+
+### 8. Run and Test
+Finally, run the pipeline and test the web app:
+
+```bash
+# Run the full pipeline
+python main.py
+
+# Launch the web app
+streamlit run streamlit_app.py
+```
+
+This consolidated prompt provides all the code, structure, and commands needed to recreate this MLOps project for car price prediction. Adapt the data loading, features, and model as needed for your specific use case.

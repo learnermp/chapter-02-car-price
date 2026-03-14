@@ -1,0 +1,8 @@
+pandas>=1.5
+numpy>=1.25,<2
+joblib>=1.3
+pytest>=7.0
+streamlit>=1.28
+evidently>=0.4.0
+protobuf==3.20.3
+-e .
